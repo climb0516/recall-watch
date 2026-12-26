@@ -68,8 +68,13 @@ GitHub Pages（index.html 读取同目录 data.json，cache: no-cache）
 | [浙江省市场监管局 · 食品抽检通告](https://zjamr.zj.gov.cn/col/col1228969898/index.html) | jpaas 列表接口 + 正文逐条网页解析 | 365 天内、标题含「抽检」的通告 | 附件是老 .xls 解析不了，改解析正文；正文没有商标 |
 | [市场监管总局 · 产品质量国家监督抽查](https://www.samr.gov.cn/zljds/jdcc/index.html) | jpaas 列表接口 + 附件 .xlsx 解析 | 730 天内、标题含「国家监督抽查」的通报 | 只解析名字含「不合格产品」的附件；一年只发几期，保留两年 |
 | [中国消费者协会 · 消费警示提示](https://cca.org.cn/channel/list/11188.html) | 静态列表页网页解析 | 列表前 2 页（`11188.html`、`11188_2.html`），当前数据 40 条 | 每条再抓正文（前 3000 字）和首图，按 URL 缓存，抓过的不再请求 |
+| [中国质量新闻网](https://www.cqn.com.cn/ms/)（市场监管总局主管，转载来源） | 静态栏目页 + 详情页网页解析（`cqn_list()`） | `node_25025` 地方抽查、`node_25024` 国家抽查、`node_22308` 热点 | 浙江省局、中消协官网从 2026-10-22 起连不上 GitHub Actions，**连不上时**改读这里全文转载的同一份通告；国抽从 2025 年下半年起不再挂在总局原栏目，**每次都**从这里补 |
 
-**来源配置**：前 5 个来源在 `main()` 里各调用一次 `run(sid, name, base, column, parser, sink, count, title_ok, is_notice, keep_days)`，参数依次是来源 id、显示名、站点根地址、栏目页地址、详情解析函数、写入的数组（`recalls` / `fails`）、统计条数的条件、标题过滤、是否按「通报」处理（一篇通报展开成多条）、保留天数。中消协是单独的 `cca_tips()`。
+**官网和转载站怎么合并**：先读官网，失败才读转载（国抽两边都读）；同一份通告网址不同，按去掉标点的标题（`title_key()`）去重，先到先得。转载通常晚几天、最多两周左右，所以从手上最新一期往前多看 14 天。转载稿的日期是转载日。转载站个别期会漏（如浙江 2026 年第 40 期），在能连上官网的电脑上跑一次 `python3 scraper.py` 就会补齐。
+
+**抓不到时页面怎么显示**：`sources[].latest` 是手上最新一条的发布日期，`via` 是这次改读的转载站。来源失败时页面写「数据停在某日」，首页浙江那一格写「不含浙江：浙江数据停在某日」，不写「0 批」。
+
+**来源配置**：前 5 个来源在 `main()` 里各调用一次 `run(sid, name, base, column, parser, sink, count, title_ok, is_notice, keep_days, mirror, mirror_always)`，参数依次是来源 id、显示名、站点根地址、栏目页地址、详情解析函数、写入的数组（`recalls` / `fails`）、统计条数的条件、标题过滤、是否按「通报」处理（一篇通报展开成多条）、保留天数、转载站栏目和标题正则、是否官网正常也读转载。中消协是单独的 `cca_tips()`。
 
 **增加来源**：如果新栏目也是 jpaas CMS（栏目页里有 `queryData="…"`），写一个 `parse_xxx(date, title, url)` 返回单条 dict（或通报型返回 list），在 `main()` 里加一行 `run(...)` 即可；前端要在 `index.html` 的 `srcName()`、筛选（`flData()` / `rcData()`）里认得新的 `src` / `kind`。**删除来源**：注释掉对应的 `run(...)`，旧数据会随保留期自然过期。
 
@@ -144,7 +149,7 @@ GitHub Pages（index.html 读取同目录 data.json，cache: no-cache）
 
 ### 产品质量国抽（`parse_guochou()`）
 
-- 只解析名字含「不合格产品」的 `.xlsx` 附件，表头找「产品名称」；`group` = 产品种类，`items` 取「主要不合格项目」或「不合格项目」（带 `*` 的是安全项目，前端单独打标签），`region` = 所在地（没有则「全国」），平台从「电商平台」或「备注」列识别。
+- 只解析名字含「不合格产品」的 `.xlsx` 附件，表头找「产品名称」；`group` = 产品种类，`items` 取「主要不合格项目」或「不合格项目」，两者为空时取「备注」（违法违规产品，如「涉嫌无CCC证书生产」「假冒」；带 `*` 的是安全项目，前端单独打标签），`region` = 所在地（没有则「全国」），平台从「电商平台」或「备注」列识别。
 
 ### 分类
 
@@ -211,7 +216,7 @@ tips
 { "date": "2026-09-28", "title": "…", "url": "https://cca.org.cn/single/11188/70080.html", "body": "正文，最多 3000 字", "img": "首图或空串" }
 
 sources
-{ "id": "consumer_recall", "name": "消费品召回", "ok": true, "added": 3, "count": 733, "error": null, "updated": "…" }
+{ "id": "consumer_recall", "name": "消费品召回", "ok": true, "added": 3, "count": 733, "error": null, "latest": "2026-12-18", "via": "", "updated": "…" }   // latest 最新一条的发布日期；via 改读的转载站，官网正常时为空
 ```
 
 `sources[].id` 取值：`consumer_recall`、`auto_recall`、`samr_food`、`zj_food`、`guochou`、`cca`。`added` 对通报型来源是新增的不合格条数，对中消协固定为 0。

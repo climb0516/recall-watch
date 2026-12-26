@@ -3,8 +3,11 @@
 
 只用标准库。政府站点大多是 jpaas CMS：栏目页是空壳，列表走 /api-gateway/jpaas-publish-server/front/page/build/unit
 接口，详情页是静态 HTML。增量抓取：已在 data.json 里的条目（按详情页 URL）不再请求。
+
+浙江省局、中消协官网从 2026-10-22 起连不上 GitHub Actions 的海外网络，连不上时改读中国质量新闻网
+（市场监管总局主管）全文转载的同一份通告；国抽从 2025 年下半年起不再挂在总局原栏目，也从这里补。
 """
-import html, io, json, re, socket, time, urllib.parse, urllib.request, zipfile
+import html, io, json, re, socket, time, urllib.error, urllib.parse, urllib.request, zipfile
 from datetime import datetime, timezone, timedelta, date
 from pathlib import Path
 
@@ -21,6 +24,8 @@ PAUSE = 0.4                     # 详情页请求间隔（秒）
 SAMR = "https://www.samr.gov.cn"
 DPRC = "https://www.samrdprc.org.cn"
 ZJAMR = "https://zjamr.zj.gov.cn"
+CQN = "https://www.cqn.com.cn"           # 中国质量新闻网：全文转载各级市场监管部门的通告
+CQN_NAME = "中国质量新闻网"
 
 # 部分站点只对国内解析，Actions 的海外 DNS 查不到：系统 DNS 失败时改问阿里 DoH（带国内 EDNS 网段），
 # 只替换解析结果，TLS 的 SNI 和 Host 仍是原域名
@@ -137,6 +142,37 @@ def crawl_column(base, column_url, known, title_ok=lambda t: True, max_pages=60,
     return todo[:MAX_NEW_DETAILS]
 
 
+# ── 转载来源：中国质量新闻网 ─────────────────────────────
+def title_key(t):
+    """标题去掉空格标点再比较：同一份通告在官网和转载站的网址不同，靠标题去重。"""
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", t or "")
+
+
+def cqn_list(node, title_ok, stop, max_pages=40):
+    """栏目列表（每页约 50 条，新的在前）翻到 stop 日期为止，返回 [(date, title, url)]。"""
+    out, seen, total = [], set(), 0
+    for p in range(1, max_pages + 1):
+        try:
+            t = fetch(f"{CQN}/ms/{node}{f'_{p}' if p > 1 else ''}.htm")
+        except urllib.error.HTTPError as e:
+            if e.code == 404 and p > 1:          # 翻过最后一页
+                break
+            raise
+        rows = re.findall(r'<a\b[^>]*href="([^"]*/content/(\d{4}-\d\d)/(\d\d)/content_\d+\.htm)"[^>]*>(.*?)</a>', t, re.S)
+        total += len(rows)
+        for href, ym, d, title in rows:
+            url, title = urllib.parse.urljoin(CQN, href), clean(title)
+            if url not in seen and f"{ym}-{d}" >= stop and title_ok(title):
+                seen.add(url)
+                out.append((f"{ym}-{d}", title, url))
+        if not rows or min(f"{ym}-{d}" for _, ym, d, _ in rows) < stop:
+            break
+        time.sleep(PAUSE)
+    if not total:
+        raise ValueError(f"{CQN_NAME}栏目 {node} 没读到任何条目")
+    return out
+
+
 # ── 分类 ───────────────────────────────────────────────
 CATS = [
     ("儿童用品", r"儿童|婴|幼|童装|童鞋|童车|学生|书包|奶瓶|安抚|学步|尿"),
@@ -185,8 +221,9 @@ PLATFORMS = ["淘宝闪购", "淘宝", "天猫", "京东", "拼多多", "抖音"
 
 
 def platform_of(text):
+    text = re.sub(r"\s", "", text or "")      # 转载稿会把平台名拆开写（「抖 音」）
     for p in PLATFORMS:
-        if p in (text or ""):
+        if p in text:
             return "淘宝" if p == "淘宝闪购" else p
     return ""
 
@@ -370,7 +407,7 @@ def col(d, *names):
 
 
 def excel_date(v):
-    if re.fullmatch(r"\d{5}", v or ""):
+    if re.fullmatch(r"4[3-9]\d{3}", v or ""):          # 2017 年以后的 Excel 日期序号；其它五位数是批号
         return (date(1899, 12, 30) + timedelta(days=int(v))).isoformat()
     return v or ""
 
@@ -451,7 +488,9 @@ def parse_guochou(date_s, title, url):
                 "kind": "product", "src": "国抽", "date": date_s, "notice": title, "url": url,
                 "product": prod, "brand": col(d, "商标"), "maker": col(d, "标称生产单位", "生产单位"),
                 "seller": col(d, "受检单位", "销售单位"), "platform": platform_of(col(d, "电商平台", "备注")),
-                "spec": col(d, "规格型号"), "produced": col(d, "生产日期"), "items": col(d, "主要不合格项目", "不合格项目"),
+                "spec": col(d, "规格型号"), "produced": excel_date(col(d, "生产日期")),
+                # 违法违规产品（涉嫌无 CCC 证书、假冒、没标厂名厂址）没有检验项目，原因写在备注里
+                "items": col(d, "主要不合格项目", "不合格项目") or col(d, "备注"),
                 "group": kind_, "cat": guess_cat(kind_ + prod), "region": col(d, "所在地") or "全国",
             })
         time.sleep(PAUSE)
@@ -500,6 +539,37 @@ def cca_tips(old_tips=()):
     return out
 
 
+TIP_RE = re.compile(r"(?:中消协|中国消费者协会).*(?:提示|警示|提醒|警惕)")
+
+
+def cqn_tips(old_tips):
+    """中消协官网连不上时：从转载站补新的消费提示，官网抓过的旧条目保留。"""
+    known = {title_key(x["title"]) for x in old_tips}
+    latest = max((x["date"] for x in old_tips), default="")
+    stop = min(cutoff(30), latest or cutoff(KEEP_DAYS))
+    out = list(old_tips)
+    for d, t, u in cqn_list("node_22308", TIP_RE.search, stop, max_pages=5):
+        if title_key(t) in known:
+            continue
+        known.add(title_key(t))
+        x = {"date": d, "title": t, "url": u}
+        try:
+            h = re.sub(r"(?s)<!--enpproperty.*?/enpproperty-->|<!--.*?-->", "", fetch(u))
+            # 正文在「时间 + 来源」行之后、「责任编辑」之前
+            lines = page_text(h)
+            i = next((k for k, v in enumerate(lines) if re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d", v)), 0)
+            j = next((k for k in range(i + 1, len(lines)) if re.search(r"责任编辑|附件下载|版权声明|^分享", lines[k])), len(lines))
+            x["body"] = "\n".join(lines[i + 1:j])[:3000]
+            m = re.search(r'<img[^>]+src="([^"]*/ms/img/[^"]+)"', h)
+            x["img"] = urllib.parse.urljoin(u, m.group(1)) if m else ""
+        except Exception as e:
+            print(f"  ! 提示正文 {t[:20]} {type(e).__name__}")
+        out.append(x)
+        time.sleep(PAUSE)
+    out.sort(key=lambda x: x["date"], reverse=True)
+    return out[:60]
+
+
 # ── 汇总 ───────────────────────────────────────────────
 def load_old():
     try:
@@ -515,20 +585,39 @@ def main():
     fails = [x for x in old.get("fails", []) if x["date"] >= (cutoff(KEEP_DAYS_GUOCHOU) if x["src"] == "国抽" else stop)]
     notices = [x for x in old.get("notices", []) if x["date"] >= cutoff(KEEP_DAYS_GUOCHOU)]   # 已处理过的通报（含 0 条的）
     known = {x["url"] for x in recalls} | {x["url"] for x in notices}
+    known_titles = {title_key(x["title"]) for x in notices}
     old_src = {s["id"]: s for s in old.get("sources", [])}
     sources = []
 
-    def run(sid, name, base, column, parser, sink, count, title_ok=lambda t: True, is_notice=False, keep_days=KEEP_DAYS):
-        added, err = 0, None
+    def run(sid, name, base, column, parser, sink, count, title_ok=lambda t: True, is_notice=False, keep_days=KEEP_DAYS,
+            mirror=None, mirror_always=False):
+        """mirror=(转载站栏目, 标题正则)：官网连不上时改用；mirror_always=True 时官网正常也一起读（官网栏目不全）。"""
+        added, err, via, todo = 0, None, "", []
         try:
-            todo = crawl_column(base, column, known, title_ok, keep_days=keep_days)
+            try:
+                todo = crawl_column(base, column, known, title_ok, keep_days=keep_days)
+            except Exception as e:
+                if not mirror:
+                    raise
+                print(f"  ! {name}官网连不上（{type(e).__name__}: {e}），改用{CQN_NAME}转载")
+                via = CQN_NAME
+            if mirror and (via or mirror_always):
+                # 转载通常晚几天、最多两周左右：从已有最新一期再往前多看 14 天
+                latest = max((x["date"] for x in notices if x["src"] == name), default="")
+                since = max(cutoff(keep_days), min(cutoff(21), (date.fromisoformat(latest) - timedelta(days=14)).isoformat())) \
+                    if latest else cutoff(keep_days)
+                todo += [r for r in cqn_list(mirror[0], re.compile(mirror[1]).search, since) if r[2] not in known]
+            todo = [r for r in todo if not is_notice or title_key(r[1]) not in known_titles]
             for d, t, u in todo:
+                if is_notice and title_key(t) in known_titles:     # 官网和转载站同一份，只收一次
+                    continue
                 try:
                     res = parser(d, t, u)
                 except Exception as e:           # 单条失败不影响其他条
                     print(f"  ! {t[:30]} {type(e).__name__}: {e}")
                     continue
                 if is_notice:
+                    known_titles.add(title_key(t))
                     notices.append({"date": d, "title": t, "url": u, "src": name, "count": len(res)})
                     sink.extend(res)
                     added += len(res)
@@ -540,8 +629,10 @@ def main():
         except Exception as e:
             err = f"{type(e).__name__}: {e}"[:160]
         total = sum(1 for x in sink if count(x))
+        # latest：手上最新一条的发布日期，页面据此写「数据停在某日」；via：这次是从哪个转载站读到的
+        latest = max([x["date"] for x in sink if count(x)] + [x["date"] for x in notices if x["src"] == name], default="")
         sources.append({"id": sid, "name": name, "ok": err is None, "added": added,
-                        "count": total, "error": err,
+                        "count": total, "error": err, "latest": latest, "via": via,
                         "updated": now_cst().isoformat(timespec="seconds") if err is None else old_src.get(sid, {}).get("updated")})
         print(f"{'✓' if err is None else '✗'} {name}: +{added}" + (f"  {err}" if err else ""))
 
@@ -561,20 +652,28 @@ def main():
         title_ok=lambda t: "不合格" in t, is_notice=True)
     run("zj_food", "浙江食品抽检", ZJAMR, f"{ZJAMR}/col/col1228969898/index.html", parse_zj_food, fails,
         lambda x: x["src"] == "浙江",
-        title_ok=lambda t: "抽检" in t, is_notice=True)
+        title_ok=lambda t: "抽检" in t, is_notice=True,
+        mirror=("node_25025", r"^浙江省市场监督管理局.*食品安全监督抽检信息通告"))
     run("guochou", "产品质量国抽", SAMR, f"{SAMR}/zljds/jdcc/index.html", parse_guochou, fails,
         lambda x: x["src"] == "国抽",
-        title_ok=lambda t: "国家监督抽查" in t, is_notice=True, keep_days=KEEP_DAYS_GUOCHOU)
+        title_ok=lambda t: "国家监督抽查" in t, is_notice=True, keep_days=KEEP_DAYS_GUOCHOU,
+        mirror=("node_25024", r"产品质量\s*国家监督抽查情况通报"), mirror_always=True)
+    old_tips, via, err = old.get("tips", []), "", None
     try:
-        tips = cca_tips(old.get("tips", []))
-        sources.append({"id": "cca", "name": "中消协消费警示", "ok": True, "added": 0, "count": len(tips),
-                        "updated": now_cst().isoformat(timespec="seconds")})
-        print(f"✓ 中消协消费警示: {len(tips)}")
+        tips = cca_tips(old_tips)
+        if not tips:
+            raise ValueError("列表是空的")
     except Exception as e:
-        tips = old.get("tips", [])
-        sources.append({"id": "cca", "name": "中消协消费警示", "ok": False, "count": len(tips),
-                        "error": f"{type(e).__name__}: {e}"[:160], "updated": old_src.get("cca", {}).get("updated")})
-        print(f"✗ 中消协消费警示: {e}")
+        print(f"  ! 中消协官网连不上（{type(e).__name__}: {e}），改用{CQN_NAME}转载")
+        try:
+            tips, via = cqn_tips(old_tips), CQN_NAME
+        except Exception as e2:
+            tips, err = old_tips, f"{type(e2).__name__}: {e2}"[:160]
+    sources.append({"id": "cca", "name": "中消协消费警示", "ok": err is None,
+                    "added": len({title_key(x["title"]) for x in tips} - {title_key(x["title"]) for x in old_tips}),
+                    "count": len(tips), "error": err, "latest": max((x["date"] for x in tips), default=""), "via": via,
+                    "updated": now_cst().isoformat(timespec="seconds") if err is None else old_src.get("cca", {}).get("updated")})
+    print(f"{'✗' if err else '✓'} 中消协消费警示: {len(tips)}" + (f"  {err}" if err else ""))
 
     # 补图：加图片字段之前抓的召回没有 img 键，每次补一批（没有图的记成空串，不再重复请求）
     missing = [x for x in recalls if "img" not in x][:300]

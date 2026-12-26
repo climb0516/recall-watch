@@ -97,7 +97,7 @@
     .stat label { font-size: 12px; color: var(--text-3); display: block; }
     .stat b { font-size: 24px; font-weight: 800; letter-spacing: -0.02em; }
     .stat small { color: var(--text-2); font-size: 12.5px; margin-left: 4px; }
-    .stat .sub { font-size: 12px; color: var(--text-3); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .stat .sub { font-size: 12px; color: var(--text-3); margin-top: 2px; white-space: normal; overflow: hidden; text-overflow: ellipsis; }
     .focus { margin-top: 12px; padding: 12px 16px; font-size: 13.5px; color: var(--text-2); line-height: 1.7; }
     .focus b { color: var(--text-1); }
 
@@ -157,11 +157,11 @@
     .tips a img { width: 54px; height: 40px; border-radius: 6px; object-fit: cover; flex-shrink: 0; }
     .tips span { color: var(--text-3); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-    .sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; padding: 14px; }
+    .sources { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 8px 24px; padding: 14px; }
     .srcs { display: flex; align-items: center; gap: 8px; font-size: 12.5px; min-width: 0; }
     .srcs i { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex-shrink: 0; }
     .srcs i.fail { background: var(--bad); }
-    .srcs span { color: var(--text-3); margin-left: auto; white-space: nowrap; }
+    .srcs span { color: var(--text-3); margin-left: auto; text-align: right; }
     .foot { color: var(--text-3); font-size: 12px; margin-top: 18px; line-height: 1.7; }
 
     @media (max-width: 860px) { .stats { grid-template-columns: repeat(2, minmax(0,1fr)); } }
@@ -334,14 +334,14 @@
       <div class="bar"><div class="seg" id="fl-kind"></div><div class="chips" id="fl-filter"></div></div>
       <div class="panel list" id="fl-list"></div>
 
-      <h2 class="section-title" id="tips">📢 消费提示 <small>中国消费者协会</small><a class="kit-morelink" id="tips-all" href="#/list/tips"></a></h2>
+      <h2 class="section-title" id="tips">📢 消费提示 <small id="tips-src">中国消费者协会</small><a class="kit-morelink" id="tips-all" href="#/list/tips"></a></h2>
       <div class="panel tips" id="tips-list"></div>
     </div>
 
     <h2 class="section-title">📡 数据来源</h2>
     <div class="panel sources" id="sources"></div>
     <p class="foot">
-      数据来自国家市场监督管理总局缺陷产品召回中心、市场监管总局食品抽检通报与产品质量国家监督抽查通报、浙江省市场监督管理局食品抽检通告、中国消费者协会，每 6 小时自动抓取，保留近一年（国抽两年）。<br>
+      数据来自国家市场监督管理总局缺陷产品召回中心、市场监管总局食品抽检通报与产品质量国家监督抽查通报、浙江省市场监督管理局食品抽检通告、中国消费者协会，每 6 小时自动抓取；浙江省局、中消协官网连不上时改读中国质量新闻网（市场监管总局主管）转载的同一份通告，保留近一年（国抽两年）。<br>
       「不合格」只针对被抽检的那一批次，信息以原公告为准，点击条目可查看详情和原文。召回产品可联系企业免费退换修，汽车召回可在召回中心网站按 VIN 码查询。
     </p>
     </div>
@@ -565,10 +565,15 @@ const KIT = (() => {
     const todayStr = () => { const d = new Date(Date.now() + (480 + new Date().getTimezoneOffset()) * 60000); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
     const daysAgo = n => { const d = new Date(todayStr()); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); };
     const md = s => s ? `${+s.slice(5, 7)}/${+s.slice(8, 10)}` : '';
+    // 来源状态：sources 里的 latest = 手上最新一条的发布日期，via = 官网连不上时改读的转载站
+    const srcOf = id => ((DATA && DATA.sources) || []).find(s => s.id === id) || {};
+    const stopped = s => s.latest || (s.updated || '').slice(0, 10) || '更早';
     const fmtN = n => Number(n).toLocaleString('zh-CN');
 
     // 不合格项目 → 白话解释（命中第一条即用）
     const PLAIN = [
+      [/CCC/, '3C 强制认证有问题，安全没有保证'],
+      [/假冒|厂名厂址/, '假冒或没标厂名厂址，来路不明'],
       [/黄曲霉/, '黄曲霉毒素超标：强致癌物，多因原料霉变'],
       [/菌落总数|大肠菌群|霉菌|酵母|假单胞菌|沙门|葡萄球菌|李斯特|蜡样芽胞|致病菌/, '微生物超标：卫生没控制好，可能引起肠胃不适'],
       [/铅|镉|汞|砷|铬|镍/, '重金属超标：长期摄入会在体内蓄积'],
@@ -592,6 +597,7 @@ const KIT = (() => {
       [/制动|沸点|粘度|闪点/, '性能不达标：可能影响行车安全'],
       [/标识|标志|说明|使用说明/, '标识或说明不规范'],
     ];
+    const isIllegal = s => /CCC|假冒|厂名厂址/.test(s || '');      // 违法违规产品：原因本身就是一句话，后面不再接「不合格」
     const plain = s => { for (const [re, t] of PLAIN) if (re.test(s || '')) return t; return ''; };
 
     let DATA = null, NOTICE = {};       // NOTICE：通报 URL → 标题（不合格条目只存 URL）
@@ -659,7 +665,7 @@ const KIT = (() => {
       return `<a class="item has-ic" href="#/item/fl/${id}" data-kit-item="fl/${id}">${icBlock(x.cat)}<div class="item-main">
         <div class="item-top"><div class="item-title">${brand}${hl(x.product, terms)}${x.spec ? ` <small style="color:var(--text-3);font-weight:500">${esc(x.spec)}</small>` : ''}</div><div class="item-date">${esc(x.date)}</div></div>
         <div class="item-meta">${x.maker ? '标称生产：' + hl(x.maker, terms) : ''}${x.maker && where ? ' · ' : ''}${where ? '销售：' + where : ''}</div>
-        <div class="item-risk"><span class="why">${hl(items, terms)}</span> 不合格${x.value ? `<small style="color:var(--text-3)">（检出 ${esc(x.value)}，标准 ${esc(x.std)}）</small>` : ''}${p ? ` — ${esc(p)}` : ''}</div>
+        <div class="item-risk"><span class="why">${hl(items, terms)}</span> ${isIllegal(items) ? '' : '不合格'}${x.value ? `<small style="color:var(--text-3)">（检出 ${esc(x.value)}，标准 ${esc(x.std)}）</small>` : ''}${p ? ` — ${esc(p)}` : ''}</div>
         <div class="item-foot">
           <span class="badge">${esc(x.cat)}</span>
           ${x.region && x.region !== '全国' ? `<span class="badge warn">${esc(x.region.replace(/省$/, ''))}</span>` : ''}
@@ -676,14 +682,17 @@ const KIT = (() => {
       const cons = rc.filter(x => x.kind === 'consumer'), auto = rc.filter(x => x.kind === 'auto');
       const sum = a => a.reduce((s, x) => s + (+x.qty || 0), 0);
       const food = d.fails.filter(x => x.kind === 'food' && x.date >= since);
-      const zj = food.filter(x => x.src === '浙江');
+      const zj = food.filter(x => x.src === '浙江'), zs = srcOf('zj_food');
+      // 抓不到时不写「浙江 0 批」：那是没有数据，不是真的 0
+      const zjTxt = zs.ok === false && !zj.length ? `不含浙江：浙江数据停在 ${stopped(zs)}`
+        : `其中浙江 ${zj.length} 批` + (zs.ok === false ? `（数据停在 ${stopped(zs)}）` : zs.latest ? `（最新通告 ${md(zs.latest)}）` : '');
       const lastG = d.fails.filter(x => x.src === '国抽').map(x => x.date).sort().pop();
       const guo = d.fails.filter(x => x.src === '国抽' && x.date === lastG);
       $('#stats').innerHTML = `
         <div class="panel stat"><label>近 30 天消费品召回</label><b class="num">${cons.length}</b><small>起</small><div class="sub">涉及 ${fmtN(sum(cons))} 件</div></div>
         <div class="panel stat"><label>近 30 天汽车召回</label><b class="num">${auto.length}</b><small>起</small><div class="sub">涉及 ${fmtN(sum(auto))} 辆</div></div>
-        <div class="panel stat"><label>近 30 天食品抽检不合格</label><b class="num">${food.length}</b><small>批</small><div class="sub">其中浙江 ${zj.length} 批</div></div>
-        <div class="panel stat"><label>最近一期产品国抽不合格</label><b class="num">${guo.length}</b><small>批</small><div class="sub">${lastG ? md(lastG) + ' 发布' : '暂无'}</div></div>`;
+        <div class="panel stat"><label>近 30 天食品抽检不合格</label><b class="num">${food.length}</b><small>批</small><div class="sub">${esc(zjTxt)}</div></div>
+        <div class="panel stat"><label>最近一期产品国抽不合格</label><b class="num">${guo.length}</b><small>批</small><div class="sub">${lastG ? lastG + ' 发布' : '暂无'}</div></div>`;
       // 重点：召回品类排行 + 高频不合格原因
       const cnt = (arr, f) => { const m = {}; arr.forEach(x => { const k = f(x); if (k) m[k] = (m[k] || 0) + 1; }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
       const cats = cnt(cons, x => x.cat).slice(0, 4).map(([k, n]) => `${k} ${n} 起`).join('、');
@@ -782,12 +791,14 @@ const KIT = (() => {
     function renderTips(d) {
       const tips = d.tips || [];
       $('#tips-list').innerHTML = tipRows(tips.slice(0, 6));
+      const cs = srcOf('cca');
+      $('#tips-src').textContent = '中国消费者协会' + (cs.ok === false ? ` · 暂时抓不到，数据停在 ${stopped(cs)}` : '');
       $('#tips-all').textContent = tips.length > 6 ? `全部 ${tips.length} 条 →` : '';
     }
     function renderSources(d) {
       const srcs = d.sources || [];
       $('#sources').innerHTML = srcs.map(s => `<div class="srcs" title="${esc(s.error || '')}"><i class="${s.ok ? '' : 'fail'}"></i>${esc(s.name)}
-        <span>${s.ok ? `${s.count} 条${s.added ? ` · 新增 ${s.added}` : ''}` : '失败，沿用旧数据'}</span></div>`).join('');
+        <span>${s.ok ? `${s.count} 条${s.latest ? ` · 最新 ${s.latest}` : ''}${s.via ? ` · 经${esc(s.via)}转载` : ''}` : `暂时抓不到，数据停在 ${stopped(s)}`}</span></div>`).join('');
       const bad = srcs.filter(s => !s.ok).length;
       $('#dot').classList.toggle('stale', bad > 0);
       const t = new Date(d.updated);
@@ -839,7 +850,7 @@ const KIT = (() => {
       return { title: [x.brand, x.product].filter(Boolean).join(' '), sub: `${esc(srcName(x))} · ${esc(x.date)}`,
         thumbIcon: icon(x.cat), thumbBg: `color-mix(in srgb, ${catC(x.cat)} 18%, transparent)`,
         tags: [tag(x.cat), x.region && x.region !== '全国' ? tag(x.region.replace(/省$/, '')) : '', /\*/.test(x.items || '') ? tag('安全项目') : '', tag(x.note)],
-        big: `<b style="color:var(--bad);font-size:${items.length > 14 ? 18 : 24}px">${esc(items)}</b><span style="color:var(--text-2)">不合格</span>`,
+        big: `<b style="color:var(--bad);font-size:${items.length > 14 ? 18 : 24}px">${esc(items)}</b>${isIllegal(items) ? '' : '<span style="color:var(--text-2)">不合格</span>'}`,
         body: KIT.sec('检验结果', KIT.kv([['实测值', x.value], ['标准值', x.std]]) + (p ? KIT.p(p) : ''))
           + KIT.sec('产品信息', KIT.kv([['产品', x.product], ['品牌', x.brand], ['规格型号', x.spec], ['生产日期 / 批号', x.produced], ['标称生产商', x.maker],
             ['销售方', x.seller], ['电商平台', x.platform], ['店铺', x.shop], ['分类', x.group], ['地区', x.region]]))
@@ -916,7 +927,7 @@ const KIT = (() => {
   const hid = str => { let h = 2166136261; for (const ch of str) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619) >>> 0; } return h.toString(36); };
   FID = new Map(); FBY = {};
   d.fails.forEach(x => { let k = 'f' + hid([x.date, x.src, x.product, x.brand, x.maker, x.items].join('|')); while (FBY[k]) k += 'x'; FID.set(x, k); FBY[k] = x; });
-        TID = new Map((d.tips || []).map((x, i) => [x, (x.url.match(/(\d+)\.html/) || [])[1] || 'i' + i]));
+        TID = new Map((d.tips || []).map((x, i) => [x, (x.url.match(/(\d+)\.html?$/) || [])[1] || 'i' + i]));
         TBY = {}; TID.forEach((id, x) => TBY[id] = x);
         render();
         KIT.boot();
